@@ -1,0 +1,60 @@
+{
+  "node_id": "node-edge-01",
+  "collector": "provider.nat-sync.example",
+  "schema": "lattice.facts.v1",
+  "hash": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "observed_at": "2026-12-04T00:00:00Z",
+  "ttl_sec": 300,
+  "entities": [
+    {
+      "id": "node:node-edge-01",
+      "kind": "node",
+      "name": "edge-01",
+      "labels": {
+        "driver": "provider.nat-sync.example",
+        "reachability": "nat_port_mapped"
+      }
+    },
+    {
+      "id": "service:node-edge-01/nat-ingress-443",
+      "kind": "service",
+      "name": "provider-nat-443",
+      "labels": {
+        "protocol": "tcp",
+        "purpose": "proxy_inbound"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "service:node-edge-01/nat-ingress-443",
+      "to": "node:node-edge-01",
+      "rel": "forwards_to",
+      "attrs": {
+        "external_port": "20443",
+        "internal_port": "443"
+      }
+    }
+  ],
+  "facts": [
+    {
+      "entity": "node:node-edge-01",
+      "key": "node.provider",
+      "value": {
+        "driver": "provider.nat-sync.example",
+        "instance_id": "inst-edge-01",
+        "ingress_host": "nat-edge.example.net"
+      },
+      "ttl_sec": 300
+    },
+    {
+      "entity": "node:node-edge-01",
+      "key": "token.expiry",
+      "value": {
+        "credential_ref": "sec_example_provider_api",
+        "expires_at": "2027-06-01T00:00:00Z"
+      },
+      "ttl_sec": 3600
+    }
+  ]
+}

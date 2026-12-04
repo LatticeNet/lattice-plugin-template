@@ -1,24 +1,102 @@
-# Lattice Bundle v2 Reference Plugin
+# Lattice v3 Plugin Taxonomy and Scaffold Starter Kit
 
-`lattice-plugin-template` is the canonical self-contained Bundle v2 reference
-plugin for Lattice `0.2.1-alpha.3`.
+`lattice-plugin-template` is the canonical starter kit and reference repository
+for building Lattice plugins under the v3 three-kind taxonomy
+(`lattice.plugin.manifest.v3`) while preserving compatibility with existing
+Bundle v2 packaging and bridge contracts.
 
-It demonstrates four boundaries that production plugins must keep explicit:
+It enforces four boundaries that production plugins must keep explicit:
 
-- ownership: the manifest, runtime, and UI are packaged together and hashed as a
-  single reviewable artifact.
-- isolation: the UI is a sandboxed iframe that talks only through the bridge
-  nonce in `location.hash`, never through `fetch`, storage, cookies, or top-level
-  navigation.
-- determinism: `tools/pluginpack` emits byte-identical `tar.gz` bundles even
-  when source mtimes change.
-- signing discipline: the release manifest is bound to the checked-in alpha
-  artifact digest and signed by the LatticeNet publisher key. Local development
-  must clear the digest and signature before repackaging different bytes.
+- Ownership: the manifest, optional compiled runtime, and static UI are packaged
+  together and bound to a single SHA-256 digest and Ed25519 signature chain.
+- Isolation: the UI runs inside a sandboxed iframe over the
+  `@latticenet/plugin-bridge` nonce handshake, and compiled workers run under a
+  per-plugin unprivileged UID with cleared supplementary groups, empty Linux
+  capabilities, and Landlock filesystem confinement.
+- Determinism: `tools/pluginpack` produces byte-identical `tar.gz` bundles
+  regardless of filesystem timestamps or host UID/GID values.
+- Two-tier signing discipline: release trust flows from an offline Ed25519 Root
+  Key to a rotatable, scope-limited `SigningCertificate` Subkey. Unsigned
+  manifests never load, including in local development.
+
+## The Three-Kind Plugin Taxonomy (v3)
+
+Every v3 plugin (`schema: "lattice.plugin.manifest.v3"`) declares exactly one
+canonical `kind` in `manifest.json`. Ready-to-copy templates live under
+`scaffolds/` and are validated by `system-go/taxonomy_test.go`.
+
+| Kind | Scaffold | Runtime protocol | Interface backing | Driver registration | Typical use |
+| --- | --- | --- | --- | --- | --- |
+| `ui-domain` (Type 1) | `scaffolds/ui-domain/manifest.json` | `none` (no binary) | 100% `core` | none | Console extensions over core domains (firewall, VPN, posture) |
+| `sandbox-engine` (Type 2) | `scaffolds/sandbox-engine/manifest.json` | `stdio-json-v2` | `runtime` (+ optional `core`) | none | Untrusted parsers, renderers, compilers (Sub-Store) |
+| `connector` (Type 3) | `scaffolds/connector/manifest.json` | `stdio-json-v2` | `runtime` | `provides_drivers` required | External cloud, Tailscale, provider NAT sync, IoT gateways |
+
+### Type 1: UI-Domain (`kind: "ui-domain"`)
+
+A Type 1 plugin ships only static sandbox UI assets. Every interface it calls is
+backed by core domains (`backing: "core"`), so `runtime` is set to
+`{"protocol": "none", "entrypoints": {}}` and the bundle carries no Linux
+binary.
+
+Key contract points (see `scaffolds/ui-domain/manifest.json` and
+`scaffolds/ui-domain/README.md`):
+
+- `ui.slots` attaches scoped panels directly to core console surfaces such as
+  `node.network`, `node.security`, and `overview.card`, each bound to a declared
+  sandbox view route.
+- Graceful unplugged/plugged behavior: when the plugin is uninstalled or
+  disabled, core domains continue serving API and CLI traffic and core views
+  hide the slot cleanly. When plugged in, the UI inspects `hostInit.interfaces`
+  before enabling controls and degrades to read-only notices whenever a scope or
+  method is absent.
+
+### Type 2: Sandbox-Engine (`kind: "sandbox-engine"`)
+
+A Type 2 plugin packages an isolated Go worker alongside its static UI for
+parsing, transforming, or rendering untrusted data.
+
+Key contract points (see `scaffolds/sandbox-engine/manifest.json`,
+`scaffolds/sandbox-engine/README.md`, and `system-go/`):
+
+- `runtime.protocol` is `"stdio-json-v2"` with explicit `linux/amd64` and
+  `linux/arm64` binaries under `bin/`.
+- Every runtime-backed method declares a signed `budget` (`timeout_ms`,
+  `stdout_bytes`, `stderr_bytes`, `host_calls`, and optional
+  `http_response_bytes`).
+- The worker in `system-go/` supports both `stdio-json-v2` (persistent pooled
+  workers selected via `LATTICE_RUNTIME_PROTOCOL=stdio-json-v2` and a canonical
+  positive `LATTICE_RUNTIME_GENERATION`) and `stdio-json-v1` (one-shot fallback).
+- Workers enforce a default soft memory limit (`debug.SetMemoryLimit` when
+  `GOMEMLIMIT` is unset), respect invocation context cancellation and deadlines,
+  allocate fresh per-invocation state, and make zero assumptions about writable
+  host paths, `/tmp`, or direct sockets.
+
+### Type 3: Connector (`kind: "connector"`)
+
+A Type 3 plugin integrates external cloud providers, overlay networks such as
+Tailscale, VPS provider NAT port-forwarding tables, or IoT edge gateways inside
+the same isolated-UID + Landlock `stdio-json-v2` worker boundary.
+
+Key contract points (see `scaffolds/connector/manifest.json`,
+`scaffolds/connector/fact_batch.example.json`, and
+`scaffolds/connector/README.md`):
+
+- Declares `provides_drivers` (for example `provider.nat-sync.example`,
+  `overlay.tailscale.example`, `cloud.inventory.example`,
+  `iot.edge-gateway.example`).
+- Emits standard `lattice.facts.v1` `FactBatch` observations scoped to owning
+  nodes (`node:<id>` and `<kind>:<id>/...`), using only closed graph relations,
+  registered fact keys, bounded TTLs, and zero raw credentials.
+- Separates read-only observation (`observe_facts`, `effect: "read"`),
+  deterministic dry-run planning (`plan_nat_sync`, `effect: "plan"`), and
+  plan-bound narrow mutations (`apply_approved_plan`, `effect: "write"`). All
+  egress and secret reads flow through brokered host RPCs (`http:egress`,
+  `secret:read`).
 
 ## Bundle Layout
 
-The packaged artifact must contain exactly the host-facing runtime and UI assets:
+Type 2 (`sandbox-engine`) and Type 3 (`connector`) bundles contain the Linux
+runtime binaries and static UI assets:
 
 ```text
 bin/linux-amd64/plugin
@@ -27,21 +105,31 @@ ui/index.html
 ui/assets/*
 ```
 
-`manifest.json` points at those Linux entrypoints, the sandbox UI entry, and the
-Bridge v1 contract (`bridge: 1`).
+Type 1 (`ui-domain`) bundles omit `bin/` completely and contain only `ui/`:
 
-## Runtime Surface
+```text
+ui/index.html
+ui/assets/*
+```
 
-The system runtime in `system-go/` is a newline-delimited JSON process using the
-`stdio-json-v1` contract. The example methods are intentionally small:
+The root `manifest.json` remains pinned to the signed Bundle v2 reference
+artifact so existing CI verification stays green while new plugins start from
+`scaffolds/<kind>/manifest.json`.
 
-- `describe` returns stable plugin metadata for host discovery.
-- `health` reports runtime readiness.
-- `plan` renders a deterministic dry-run plan from sorted input keys.
+## Runtime Surface (`system-go/`)
 
-The manifest also advertises typed interface metadata for `example.describe` and
-`example.plan`, with `network:plan` called out as the required scope for the
-planner action.
+The reference runtime in `system-go/` speaks both `stdio-json-v1` and
+`stdio-json-v2` using `github.com/LatticeNet/lattice-sdk/plugin`:
+
+- `describe` returns stable plugin metadata, kind, supported protocols, and
+  interface surface.
+- `health` reports worker readiness.
+- `plan` renders a deterministic dry-run plan from sorted input keys with
+  bounded key counts.
+- `call` dispatches `example.lattice-plugin/reference` methods (`describe`,
+  `plan`, `probe_operator_target`), routing operator target probes through the
+  host `http.operator.do` RPC with zero direct sockets and no leaked host error
+  details.
 
 ## UI Sandbox Rules
 
@@ -53,7 +141,7 @@ artifact. The reference implementation intentionally avoids:
 - inline scripts or inline styles in built HTML
 - external URLs, top navigation, or breakout attempts
 
-The bridge client:
+The bridge client (`@latticenet/plugin-bridge`):
 
 - reads `lattice_nonce` from the iframe URL fragment
 - posts only to `window.parent`
@@ -61,6 +149,13 @@ The bridge client:
 - accepts host `init`, `result`, `error`, `theme`, and `dispose`
 
 ## Local Build And Verification
+
+Run Go tests inside each module (including the v3 taxonomy validator):
+
+```bash
+(cd system-go && GOTOOLCHAIN=go1.26.11 GOWORK=off go test -race ./...)
+(cd tools/pluginpack && GOTOOLCHAIN=go1.26.11 GOWORK=off go test -race ./...)
+```
 
 Install UI dependencies and run the required checks:
 
@@ -73,40 +168,24 @@ npm run build
 npm run verify:build
 ```
 
-Run Go tests within each Go module:
+Verify all three scaffold manifests and package a reproducible bundle inside a
+pinned Linux container toolchain:
 
 ```bash
-(cd system-go && go test -race ./...)
-(cd tools/pluginpack && go test -race ./...)
-```
-
-Build a bundle workspace and package it deterministically:
-
-```bash
-mkdir -p .lattice-dev
-tmpdir="$(mktemp -d .lattice-dev/manual.XXXXXX)"
-trap 'rm -rf "$tmpdir"' EXIT
-mkdir -p "$tmpdir/bundle/bin/linux-amd64" "$tmpdir/bundle/bin/linux-arm64" "$tmpdir/bundle/ui"
-(cd system-go && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "../$tmpdir/bundle/bin/linux-amd64/plugin" .)
-(cd system-go && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "../$tmpdir/bundle/bin/linux-arm64/plugin" .)
-cp -R ui/dist/. "$tmpdir/bundle/ui"
-(cd tools/pluginpack && go run ./cmd/pluginpack -source "../../$tmpdir/bundle" -output "../../.lattice-dev/reference-plugin.tar.gz")
+make test-scaffolds
+make reproducible-bundle
 ```
 
 `pluginpack` normalizes archive paths, rejects unsafe names and symlinks, stamps
 tar entries at the Unix epoch, zeros uid/gid, and uses mode `0700` for
 directories and runtime binaries (`bin/**/plugin`) with `0600` for other files.
-The local Makefile and examples publish archives under `.lattice-dev/` so local
-packaging cannot overwrite the checked-in `manifest.json`.
-Release builds pin Node.js 22 and Go 1.26.4. Both toolchains are part of the
-signed byte contract: changing either can alter the bundled UI or runtime even
-when the source tree is unchanged.
+Local Makefile targets write outputs under `.lattice-dev/` so local builds never
+overwrite the checked-in `manifest.json`.
 
 ## Local Development With A Dev Key
 
-Local development uses a per-developer publisher named `dev.<handle>` and the
-same signature verification path as production. It does not use
-`allow_unsigned_host_risk`.
+Local development uses a per-developer publisher named `dev.<handle>` and runs
+through the same signature verification path as production.
 
 Generate a local seed and trust file:
 
@@ -115,52 +194,44 @@ make dev-key
 ```
 
 This writes `.lattice-dev/publisher.seed` and
-`.lattice-dev/plugin-trust.local.json`. The entire `.lattice-dev/` directory is
-gitignored. Do not copy these files into a production trust file, CI job, or
-release process. The Makefile intentionally fixes generated seed, trust, bundle,
-and dev manifest paths under `.lattice-dev/`; `DEV_HANDLE`, `DEV_PUBLISHER`, and
-`DEVPLUGIN` are the supported overrides.
+`.lattice-dev/plugin-trust.local.json`. Both stay inside the gitignored
+`.lattice-dev/` directory. Never copy local dev keys into production trust
+files, CI jobs, or release workflows.
 
-Build a local bundle and dev manifest:
+Build a local bundle and dev-signed manifest:
 
 ```bash
 make dev-plugin
 ```
 
-The target packages `.lattice-dev/reference-plugin.tar.gz` and writes
-`.lattice-dev/manifest.dev.json` with publisher `dev.<handle>`, an artifact
-digest matching the local bundle, and a dev signature. The checked-in
-`manifest.json` stays unchanged.
+To package a Type 1 UI-only bundle without compiling `system-go/`:
 
-If the server tooling is checked out beside this plugin repo, use the local
-branch instead of the published tool while developing the tooling itself:
+```bash
+make dev-ui-bundle
+```
+
+If `lattice-server` is checked out beside this repository, override `DEVPLUGIN`
+to use the local branch while testing signing changes:
 
 ```bash
 make DEVPLUGIN='go run ../lattice-server/tools/devplugin' dev-plugin
 ```
 
-Without that override, the Makefile runs the tool from the exact reviewed server
-commit pinned in `DEVPLUGIN`.
+## Two-Tier Signing Flow (v3)
 
-Point a local server at `.lattice-dev/plugin-trust.local.json` when you want it
-to load the dev-signed manifest. A server whose trust file does not list your
-`dev.<handle>` publisher rejects that bundle through the ordinary trusted
-publisher check.
+Production releases use the v3 two-tier Ed25519 trust model documented in
+`SECURITY.md`:
 
-## Signing
+1. **Offline Root Key** (air-gapped or hardware-backed): signs a time-bounded,
+   scope-limited `SigningCertificate` (`key_id`, `publisher`,
+   `subkey_public_ed25519`, `allowed_scopes`, `not_before`, `expires_at`,
+   `root_signature_ed25519`). The Root Key never touches CI or build hosts.
+2. **Scoped Signing Subkey**: signs the release manifest payload (embedding
+   `signing_cert`, `bundle.digest_sha256`, `kind`, `runtime`, `interfaces`, and
+   `provides_drivers`) against the exact bytes produced by a reproducible Linux
+   container build (`make reproducible-bundle`).
 
-The checked-in manifest represents the published alpha artifact and therefore
-contains both `bundle.digest_sha256` and `signature_ed25519`. The intended
-release flow is:
-
-1. build runtime binaries and static UI assets
-2. package the bundle deterministically
-3. compute the real `bundle.digest_sha256`
-4. sign the manifest payload with a trusted publisher key in release automation
-
-Do not sign unpacked source trees or ad hoc developer bundles. The trust decision
-must be anchored to the exact packaged bytes.
-
-When using this repository as a starting point for a new plugin, change the
-plugin identity and clear both release-bound fields before the first local
-package. Never reuse the reference plugin signature for modified bytes.
+When starting a new plugin from one of the `scaffolds/` templates, set your own
+plugin `id`, `publisher`, and `version`, replace the zero placeholder
+`bundle.digest_sha256` with the real packaged digest, and sign with your
+designated subkey or local dev key.
