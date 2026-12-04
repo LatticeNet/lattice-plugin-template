@@ -1,0 +1,130 @@
+{
+  "schema": "lattice.plugin.manifest.v3",
+  "id": "example.cloud-connector",
+  "name": "Example Cloud and NAT Sync Connector",
+  "type": "system",
+  "kind": "connector",
+  "version": "0.3.0-alpha.1",
+  "publisher": "example.publisher",
+  "capabilities": [
+    "http:egress",
+    "kv:read",
+    "kv:write",
+    "secret:read",
+    "network:plan",
+    "task:schedule"
+  ],
+  "provides_drivers": [
+    "provider.nat-sync.example",
+    "overlay.tailscale.example",
+    "cloud.inventory.example",
+    "iot.edge-gateway.example"
+  ],
+  "bundle": {
+    "format": "tar+gzip",
+    "digest_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "runtime": {
+    "protocol": "stdio-json-v2",
+    "entrypoints": {
+      "linux/amd64": "bin/linux-amd64/plugin",
+      "linux/arm64": "bin/linux-arm64/plugin"
+    }
+  },
+  "ui_runtime": {
+    "mode": "sandbox",
+    "entrypoint": "ui/index.html",
+    "bridge_version": "1"
+  },
+  "compatibility": {
+    "server": ">=0.3.0-alpha.1",
+    "dashboard_host": ">=1",
+    "runtime_protocol": ">=2"
+  },
+  "ui": {
+    "nav": [
+      {
+        "section": "extensions",
+        "section_title": "Extensions",
+        "title": "Cloud Connector",
+        "route": "connector",
+        "icon": "Cable",
+        "scopes": [
+          "network:plan"
+        ]
+      }
+    ],
+    "views": [
+      {
+        "route": "connector",
+        "title": "Cloud Connector",
+        "kind": "sandbox"
+      },
+      {
+        "route": "connector-node-nat",
+        "title": "Provider NAT Mapping",
+        "kind": "sandbox"
+      }
+    ],
+    "slots": [
+      {
+        "slot": "node.network",
+        "title": "Provider NAT Sync",
+        "route": "connector-node-nat",
+        "scopes": [
+          "network:plan"
+        ]
+      }
+    ]
+  },
+  "interfaces": [
+    {
+      "service": "example.cloud-connector/sync",
+      "backing": "runtime",
+      "methods": [
+        {
+          "name": "observe_facts",
+          "effect": "read",
+          "scopes": [
+            "network:plan"
+          ],
+          "budget": {
+            "timeout_ms": 15000,
+            "stdout_bytes": 1048576,
+            "stderr_bytes": 32768,
+            "host_calls": 16,
+            "http_response_bytes": 1048576
+          }
+        },
+        {
+          "name": "plan_nat_sync",
+          "effect": "plan",
+          "scopes": [
+            "network:plan"
+          ],
+          "budget": {
+            "timeout_ms": 10000,
+            "stdout_bytes": 524288,
+            "stderr_bytes": 32768,
+            "host_calls": 8,
+            "http_response_bytes": 524288
+          }
+        },
+        {
+          "name": "apply_approved_plan",
+          "effect": "write",
+          "scopes": [
+            "network:plan"
+          ],
+          "budget": {
+            "timeout_ms": 20000,
+            "stdout_bytes": 262144,
+            "stderr_bytes": 32768,
+            "host_calls": 8,
+            "http_response_bytes": 262144
+          }
+        }
+      ]
+    }
+  ]
+}

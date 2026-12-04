@@ -3,9 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/url"
+	"os"
+	"runtime/debug"
 	"sort"
+	"strconv"
 	"strings"
 
 	latticeplugin "github.com/LatticeNet/lattice-sdk/plugin"
@@ -15,6 +20,13 @@ const (
 	pluginID      = "example.lattice-plugin"
 	pluginName    = "Lattice Bundle Reference Plugin"
 	pluginVersion = "0.2.1-alpha.6"
+
+	// defaultSoftMemoryLimitBytes caps heap growth inside an isolated-UID /
+	// Landlock worker when the host has not already set GOMEMLIMIT.
+	defaultSoftMemoryLimitBytes = 128 << 20
+	defaultMaxRequestBytes      = latticeplugin.DefaultMaxRequestBytes
+	maxPlanKeys                 = 256
+	maxPlanKeyBytes             = 128
 )
 
 var capabilities = []string{"network:plan", "http:operator-target"}
@@ -34,16 +46,82 @@ type operatorTargetRequest struct {
 }
 
 func main() {
-	rt := &runtime{}
-	_ = latticeplugin.Serve(context.Background(), latticeplugin.HandlerFunc(
+	configureSandboxLimits(os.Getenv)
+	if err := serveRuntime(context.Background(), runtimeOptions(os.Stdin, os.Stdout), os.Getenv); err != nil {
+		os.Exit(1)
+	}
+}
+
+func configureSandboxLimits(getenv func(string) string) int64 {
+	if getenv != nil && strings.TrimSpace(getenv("GOMEMLIMIT")) != "" {
+		return debug.SetMemoryLimit(-1)
+	}
+	return debug.SetMemoryLimit(defaultSoftMemoryLimitBytes)
+}
+
+func runtimeOptions(in io.Reader, out io.Writer) latticeplugin.RuntimeOptions {
+	return latticeplugin.RuntimeOptions{
+		In:              in,
+		Out:             out,
+		OpenHostFromEnv: true,
+		MaxRequestBytes: defaultMaxRequestBytes,
+	}
+}
+
+// parseRuntimeEnvironment selects stdio-json-v1 (one-shot, default when unset)
+// or stdio-json-v2 (persistent pooled worker with a canonical positive
+// generation). Unknown protocols or malformed v2 generations fail closed.
+func parseRuntimeEnvironment(getenv func(string) string) (string, uint64, error) {
+	proto := ""
+	if getenv != nil {
+		proto = strings.TrimSpace(getenv("LATTICE_RUNTIME_PROTOCOL"))
+	}
+	switch proto {
+	case "", latticeplugin.RuntimeProtocolStdioJSONV1:
+		return latticeplugin.RuntimeProtocolStdioJSONV1, 0, nil
+	case latticeplugin.RuntimeProtocolStdioJSONV2:
+		raw := getenv("LATTICE_RUNTIME_GENERATION")
+		generation, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil || generation == 0 || strconv.FormatUint(generation, 10) != raw {
+			return "", 0, fmt.Errorf("LATTICE_RUNTIME_GENERATION must be a canonical positive integer")
+		}
+		return latticeplugin.RuntimeProtocolStdioJSONV2, generation, nil
+	default:
+		return "", 0, fmt.Errorf("unsupported LATTICE_RUNTIME_PROTOCOL %q", proto)
+	}
+}
+
+func serveRuntime(ctx context.Context, opts latticeplugin.RuntimeOptions, getenv func(string) string) error {
+	proto, generation, err := parseRuntimeEnvironment(getenv)
+	if err != nil {
+		return err
+	}
+	rt := latticeplugin.NewRuntime(opts)
+	defer rt.Close()
+
+	handler := newInvocationHandler()
+	if proto == latticeplugin.RuntimeProtocolStdioJSONV2 {
+		return rt.ServeV2(ctx, handler, generation)
+	}
+	return rt.Serve(ctx, handler)
+}
+
+func newInvocationHandler() latticeplugin.Handler {
+	return latticeplugin.HandlerFunc(
 		func(ctx context.Context, req latticeplugin.Request, host *latticeplugin.HostClient) latticeplugin.Response {
-			rt.host = sdkHostCaller{ctx: ctx, client: host}
-			return rt.handle(req)
+			// Fresh per-invocation state ensures pooled stdio-json-v2 workers
+			// never carry host handles or caller data across invocations.
+			inv := &runtime{
+				ctx:  ctx,
+				host: sdkHostCaller{ctx: ctx, client: host},
+			}
+			return inv.handle(req)
 		},
-	))
+	)
 }
 
 type runtime struct {
+	ctx  context.Context
 	host hostCaller
 }
 
@@ -57,14 +135,33 @@ type sdkHostCaller struct {
 }
 
 func (host sdkHostCaller) call(method string, params any) (json.RawMessage, error) {
+	if host.client == nil {
+		return nil, fmt.Errorf("host response fd unavailable")
+	}
 	return host.client.Call(host.ctx, method, params)
 }
 
 func handle(req request) response {
-	return (&runtime{}).handle(req)
+	return (&runtime{ctx: context.Background()}).handle(req)
+}
+
+func (rt *runtime) checkContext() error {
+	if rt.ctx == nil {
+		return nil
+	}
+	if err := rt.ctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("invocation timed out")
+		}
+		return fmt.Errorf("invocation cancelled")
+	}
+	return nil
 }
 
 func (rt *runtime) handle(req request) response {
+	if err := rt.checkContext(); err != nil {
+		return latticeplugin.ErrorResponse(err)
+	}
 	switch req.Action {
 	case latticeplugin.ActionDescribe:
 		body, _ := json.Marshal(describeBody())
@@ -113,22 +210,28 @@ func (rt *runtime) handleCall(req request) response {
 
 func describeBody() map[string]any {
 	return map[string]any{
-		"id":              pluginID,
-		"name":            pluginName,
-		"version":         pluginVersion,
-		"capabilities":    capabilities,
-		"interfaces":      interfaces,
-		"required_scopes": requiredScopes,
+		"id":                pluginID,
+		"name":              pluginName,
+		"version":           pluginVersion,
+		"kind":              latticeplugin.KindSandboxEngine,
+		"capabilities":      capabilities,
+		"interfaces":        interfaces,
+		"required_scopes":   requiredScopes,
+		"protocols":         []string{latticeplugin.RuntimeProtocolStdioJSONV1, latticeplugin.RuntimeProtocolStdioJSONV2},
+		"filesystem_access": "none",
 		"manages": []string{
 			"example deterministic dry-run plans",
 			"self-contained bundle packaging and sandbox bridge patterns",
-			"host-routed operator target probes with no direct sockets",
+			"host-routed operator target probes with no direct sockets or host filesystem access",
 		},
-		"engine": "bundle v2 stdio-json-v1 system runtime with SDK host calls",
+		"engine": "v3 sandbox-engine stdio-json-v1/v2 runtime with SDK host calls",
 	}
 }
 
 func (rt *runtime) probeOperatorTarget(payload json.RawMessage) response {
+	if err := rt.checkContext(); err != nil {
+		return latticeplugin.ErrorResponse(err)
+	}
 	var req operatorTargetRequest
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return latticeplugin.ErrorResponse(fmt.Errorf("invalid operator target payload: %w", err))
@@ -137,11 +240,18 @@ func (rt *runtime) probeOperatorTarget(payload json.RawMessage) response {
 	if err != nil {
 		return latticeplugin.ErrorResponse(err)
 	}
+	if err := rt.checkContext(); err != nil {
+		return latticeplugin.ErrorResponse(err)
+	}
 	raw, err := rt.callHost(latticeplugin.HostMethodHTTPOperatorDo, map[string]any{
 		"method": "GET",
 		"url":    target,
 	})
 	if err != nil {
+		if ctxErr := rt.checkContext(); ctxErr != nil {
+			return latticeplugin.ErrorResponse(ctxErr)
+		}
+		_, _ = fmt.Fprintln(latticeplugin.InvocationStderr(rt.ctx), "operator target host call failed")
 		return latticeplugin.ErrorResponse(fmt.Errorf("operator target probe failed"))
 	}
 	var hostResp struct {
@@ -169,9 +279,15 @@ func renderPlan(payload json.RawMessage) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if len(values) > maxPlanKeys {
+		return "", fmt.Errorf("payload exceeds maximum of %d keys", maxPlanKeys)
+	}
 	parts := []string{"# Example Lattice system plugin plan"}
 	keys := make([]string, 0, len(values))
 	for key := range values {
+		if len(key) > maxPlanKeyBytes {
+			return "", fmt.Errorf("plan key exceeds maximum of %d bytes", maxPlanKeyBytes)
+		}
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)

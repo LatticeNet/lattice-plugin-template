@@ -1,0 +1,108 @@
+{
+  "schema": "lattice.plugin.manifest.v3",
+  "id": "example.sandbox-engine",
+  "name": "Example Sandboxed Engine",
+  "type": "system",
+  "kind": "sandbox-engine",
+  "version": "0.3.0-alpha.1",
+  "publisher": "example.publisher",
+  "capabilities": [
+    "network:plan",
+    "http:operator-target",
+    "kv:read",
+    "kv:write"
+  ],
+  "bundle": {
+    "format": "tar+gzip",
+    "digest_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "runtime": {
+    "protocol": "stdio-json-v2",
+    "entrypoints": {
+      "linux/amd64": "bin/linux-amd64/plugin",
+      "linux/arm64": "bin/linux-arm64/plugin"
+    }
+  },
+  "ui_runtime": {
+    "mode": "sandbox",
+    "entrypoint": "ui/index.html",
+    "bridge_version": "1"
+  },
+  "compatibility": {
+    "server": ">=0.3.0-alpha.1",
+    "dashboard_host": ">=1",
+    "runtime_protocol": ">=2"
+  },
+  "ui": {
+    "nav": [
+      {
+        "section": "extensions",
+        "section_title": "Extensions",
+        "title": "Sandbox Engine",
+        "route": "engine",
+        "icon": "Blocks",
+        "scopes": [
+          "network:plan"
+        ]
+      }
+    ],
+    "views": [
+      {
+        "route": "engine",
+        "title": "Sandbox Engine",
+        "kind": "sandbox"
+      }
+    ]
+  },
+  "interfaces": [
+    {
+      "service": "example.sandbox-engine/engine",
+      "backing": "runtime",
+      "methods": [
+        {
+          "name": "describe",
+          "effect": "read",
+          "scopes": [
+            "network:plan"
+          ],
+          "budget": {
+            "timeout_ms": 2000,
+            "stdout_bytes": 65536,
+            "stderr_bytes": 16384,
+            "host_calls": 0
+          }
+        },
+        {
+          "name": "plan",
+          "effect": "plan",
+          "scopes": [
+            "network:plan"
+          ],
+          "budget": {
+            "timeout_ms": 5000,
+            "stdout_bytes": 524288,
+            "stderr_bytes": 32768,
+            "host_calls": 4
+          }
+        },
+        {
+          "name": "probe_operator_target",
+          "effect": "read",
+          "scopes": [
+            "network:plan"
+          ],
+          "operator_target_fields": [
+            "base_url"
+          ],
+          "budget": {
+            "timeout_ms": 10000,
+            "stdout_bytes": 65536,
+            "stderr_bytes": 16384,
+            "host_calls": 2,
+            "http_response_bytes": 262144
+          }
+        }
+      ]
+    }
+  ]
+}
