@@ -98,5 +98,13 @@ jobs:
           test "$digest_one" = "$expected"
           cmp -s "$RUNNER_TEMP/reference-1.tar.gz" "$RUNNER_TEMP/reference-2.tar.gz"
 
+      - name: publish canonical bundle
+        # Other platforms do not reproduce these bytes, so signing downloads them.
+        uses: actions/upload-artifact@v4
+        with:
+          name: canonical-bundle
+          path: ${{ runner.temp }}/reference-1.tar.gz
+          retention-days: 30
+
       - name: git diff check
         run: git diff --check

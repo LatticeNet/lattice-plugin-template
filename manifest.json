@@ -12,7 +12,7 @@
   "signature_ed25519": "pjJn30lKWvnKK8Pf0ROgij0JaHn9e+Rl/HwgkY37um+vSYZ7UsPzBguEOnvBPSQZWkA+AmAVkr0xepROKT4TBQ==",
   "bundle": {
     "format": "tar+gzip",
-    "digest_sha256": "0a806be828bb55cfd33e9a935bb7fceb3ed6a164fbf08a547388f615073d4bb2"
+    "digest_sha256": "85be511f571264e312606fbd4ec6c8dff6edf1d945eb37e65936bbb32f9619cf"
   },
   "runtime": {
     "protocol": "stdio-json-v1",
