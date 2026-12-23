@@ -9,7 +9,7 @@
   ],
   "version": "0.2.1-alpha.6",
   "publisher": "latticenet",
-  "signature_ed25519": "pjJn30lKWvnKK8Pf0ROgij0JaHn9e+Rl/HwgkY37um+vSYZ7UsPzBguEOnvBPSQZWkA+AmAVkr0xepROKT4TBQ==",
+  "signature_ed25519": "qdh5pN6uXFD4aEU4qD5iIOoYNu+fVUlyYF8b2P1DFv5M1uklWTmgM4Mjl1gUtg/L98/OFIiVb2pE8k8iUjYcBA==",
   "bundle": {
     "format": "tar+gzip",
     "digest_sha256": "85be511f571264e312606fbd4ec6c8dff6edf1d945eb37e65936bbb32f9619cf"
